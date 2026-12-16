@@ -1,0 +1,16 @@
+.DS_Store
+/build/
+/Vendor/
+/memorys/
+*.app/
+*.log
+*.sock
+*.pem
+*.p12
+.env*
+*.json
+*.yaml
+*.yml
+*.plist
+*.dat
+*.mmdb
