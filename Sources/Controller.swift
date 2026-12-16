@@ -80,6 +80,7 @@ final class Controller: NSObject, ObservableObject, NSPopoverDelegate {
     @Published var checkingHealth = false
     @Published var diagnosisSeconds = 0
     @Published var recentWeChat: [ConnectionItem] = []
+    private var adaptiveTimer: Timer?
     private var nextCheck: DispatchWorkItem?
     private var checkID = UUID()
     private var wakeObserver: NSObjectProtocol?
@@ -103,6 +104,13 @@ final class Controller: NSObject, ObservableObject, NSPopoverDelegate {
         refreshLaunchAtLoginState()
         refreshSystemProxyFlag()
         installDynamicStoreObserver()
+        adaptiveTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.liveTun, self.liveMode == "rule", !self.checkingHealth,
+                      !self.busy, self.health["policy"] as? String == "auto" else { return }
+                self.scheduleHealth()
+            }
+        }
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.scheduleHealth(delay: 3) }
         }
@@ -170,19 +178,19 @@ final class Controller: NSObject, ObservableObject, NSPopoverDelegate {
                       self.helperVersion == "6", snapshot["policy"] as? String == "auto",
                       snapshot["pending"] as? Bool == false, snapshot["consistency"] as? String == "双端一致",
                       snapshot["v4_entry"] as? Bool == true, snapshot["v6_entry"] as? Bool == true,
-                      let kind = snapshot["kind"] as? String, kind != "待确认",
-                      let aaaa = snapshot["aaaa"] as? Bool, aaaa != (kind != "仅 IPv4") else { return }
-                self.setDNSPolicy("auto")
+                      let target = snapshot["recommended_aaaa"] as? Bool,
+                      let aaaa = snapshot["aaaa"] as? Bool, aaaa != target else { return }
+                self.setDNSPolicy("auto", background: true)
             }
         }
         nextCheck = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    func setDNSPolicy(_ policy: String) {
-        runEngineMutation("dns-policy", ["key": health["key"] as? String ?? "", "policy":policy],
+    func setDNSPolicy(_ policy: String, background: Bool = false) {
+        runEngineMutation("dns-policy", ["key": health["key"] as? String ?? "", "policy":policy, "background":background],
                           successToast: "DNS 策略已核对") { [weak self] in
-            // Only an actual network change or manual check may retry a failed write.
+            // Refresh without triggering a second write in this cycle.
             guard let self else { return }
             let id = self.checkID
             self.executeEngine("health") { [weak self] result in

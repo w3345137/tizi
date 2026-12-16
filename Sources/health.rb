@@ -3,7 +3,13 @@ require 'ipaddr'
 
 # Read-only probes. Never fall back to the default (possibly virtual) interface.
 module NetworkHealth
-  ENDPOINTS = {4 => '223.5.5.5', 6 => '2400:3200::1'}.freeze
+  ENDPOINTS = {4 => %w[223.5.5.5 1.1.1.1], 6 => %w[2400:3200::1 2606:4700:4700::1111]}.freeze
+  def desired_aaaa(kind)
+    case kind
+    when '仅 IPv4', 'IPv6 探测失败' then false
+    when '双栈', 'IPv6 可达' then true
+    end
+  end
 
   def physical_links
     out, ok = Open3.capture2('/usr/sbin/scutil', '--nwi')
@@ -25,9 +31,8 @@ module NetworkHealth
     Digest::SHA256.hexdigest(JSON.generate(links))[0, 16]
   end
 
-  def physical_probe(version, link, udp)
+  def physical_probe(version, link, udp, ip)
     return '无接口' unless link
-    ip = ENDPOINTS.fetch(version)
     route, _, ok = Open3.capture3('/sbin/route','-n','get',version == 4 ? '-inet' : '-inet6','-ifscope',link.first,ip)
     return '物理接口无路由' unless ok.success? && route[/interface:\s*(\S+)/, 1] == link.first
     socket = Socket.new(version == 4 ? :INET : :INET6, udp ? :DGRAM : :STREAM)
@@ -48,8 +53,10 @@ module NetworkHealth
     '已往返'
   rescue Timeout::Error, Errno::ETIMEDOUT
     '超时'
-  rescue SystemCallError, SocketError
+  rescue Errno::EHOSTUNREACH, Errno::ENETUNREACH, Errno::ECONNREFUSED
     '不可达'
+  rescue SystemCallError, SocketError
+    '探测异常'
   ensure
     socket.close if socket
   end
@@ -60,6 +67,11 @@ module NetworkHealth
     return '双栈' if v4 && v6
     return 'IPv6 可达' if v6
     return '仅 IPv4' if v4 && links[4] && !links[6] && results['udp4'] == '已往返' && !native_ipv6_possible?
+    checks = results.fetch('ipv6_checks', [])
+    if links[4] && links[6] && v4 && results['udp4'] == '已往返' &&
+       checks.size == ENDPOINTS[6].size * 2 && checks.all? { |v| %w[物理接口无路由 不可达 超时].include?(v) }
+      return 'IPv6 探测失败'
+    end
     '待确认'
   end
 
@@ -76,11 +88,23 @@ module NetworkHealth
   def network_sample
     links = physical_links
     jobs = [4,6].product([false,true]).to_h do |version, udp|
-      ["#{udp ? 'udp' : 'tcp'}#{version}", Thread.new { physical_probe(version, links[version], udp) }]
+      probe = Thread.new do
+        answers = []
+        ENDPOINTS.fetch(version).each do |ip|
+          answers << physical_probe(version, links[version], udp, ip)
+          break if answers.last == '已往返'
+        end
+        answers
+      end
+      ["#{udp ? 'udp' : 'tcp'}#{version}", probe]
     end
-    data = jobs.transform_values(&:value)
+    results = jobs.transform_values(&:value)
+    data = results.transform_values do |answers|
+      answers.include?('已往返') ? '已往返' : (answers.uniq.one? ? answers.first : '未通过')
+    end
+    data['ipv6_checks'] = results['tcp6'] + results['udp6']
     kind = links == physical_links ? classify_network(links, data) : '待确认'
-    data.merge('kind'=>kind, 'key'=>network_key(links), 'interface'=>links.values.compact.map(&:first).uniq.join(' / '),
+    data.merge('kind'=>kind, 'recommended_aaaa'=>desired_aaaa(kind), 'key'=>network_key(links), 'interface'=>links.values.compact.map(&:first).uniq.join(' / '),
                'sampled'=>Time.now.to_i)
   end
 
@@ -199,28 +223,30 @@ module NetworkHealth
 
   def dns_policy(input)
     policy = input.fetch('policy')
-    raise '未知 DNS 策略' unless %w[dual auto].include?(policy)
+    raise '未知 DNS 策略' unless %w[dual ipv4 auto].include?(policy)
     raise '请在 TUN 规则模式中设置' unless tun_active? && api('configs')['mode']=='rule' && !local_system_proxy?
     raise '请先升级助手 v6' unless helper_version == Engine::HELPER_TARGET_VERSION
     raise '请先核对双端配置' unless consistency(true) == '双端一致' && !File.exist?(pending_path)
     state = tun_state
     raise 'TUN 版本已变化' if @saved['generation'] && state['generation'] != @saved['generation']
-    enabled = true
-    if policy != 'dual'
+    raise '自动策略已取消' if input['background'] && @saved['dns_policy'] != 'auto'
+    disk = runtime_file
+    raise '当前内核 DNS 未启用' unless disk.dig('dns','enable')
+    enabled = policy != 'ipv4'
+    if policy == 'auto'
       first = network_sample
       raise '网络已变化，等待下次检测' unless first['key'] == input['key']
       sleep 1.0
       second = network_sample
       raise '网络未稳定，保留原配置' unless first.values_at('key','kind') == second.values_at('key','kind') && second['kind'] != '待确认'
-      enabled = second['kind'] != '仅 IPv4'
+      enabled = desired_aaaa(second['kind'])
+      raise '网络未稳定，保留原配置' if enabled.nil?
       raise '物理接口已变化' if second['key'] != input['key']
     end
     s = @saved.merge('dns_policy'=>policy, 'dns_aaaa'=>enabled, 'tun'=>true)
     if state['aaaa'] == enabled
       save(s)
     else
-      disk = runtime_file
-      raise '当前内核 DNS 未启用' unless disk.dig('dns','enable')
       raise '策略已变化，请重新检测' unless api('configs')['mode']=='rule' && tun_active? && !local_system_proxy?
       commit_config(s, disk, dns_only: true)
     end

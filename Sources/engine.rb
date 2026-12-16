@@ -1281,10 +1281,11 @@ class Engine
       raise '新版特权助手未就绪。' unless helper_version == HELPER_TARGET_VERSION
     end
     token = SecureRandom.uuid
-    # Never carry a previous IPv4-only network decision into a fresh capture.
-    helper_command('tun.start', {'config' => dedicated_config(config, @saved.merge('dns_aaaa'=>true)), 'generation'=>token}, 120)
+    # Only an explicit manual preference survives a fresh capture. Auto probes again.
+    initial_aaaa = @saved['dns_policy'] != 'ipv4'
+    helper_command('tun.start', {'config' => dedicated_config(config, @saved.merge('dns_aaaa'=>initial_aaaa)), 'generation'=>token}, 120)
     raise 'TUN 启动版本不符' unless tun_state['generation'] == token
-    @saved.merge!('generation'=>token,'dns_aaaa'=>true)
+    @saved.merge!('generation'=>token,'dns_aaaa'=>initial_aaaa)
   end
 
   def dedicated_config(config, settings = @saved)

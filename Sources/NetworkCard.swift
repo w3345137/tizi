@@ -22,7 +22,8 @@ struct NetworkCard: View {
         if controller.checkingHealth { return "检测中…" }
         if snapshot["failure"] != nil { return "读取失败" }
         if mismatch { return "接管状态待核对" }
-        return value("kind") + " · " + value("consistency")
+        let policy = controller.liveTun && value("policy") == "ipv4" ? "优先 IPv4 · " : ""
+        return policy + value("kind") + " · " + value("consistency")
     }
     private var color: Color {
         if mismatch || value("kind") == "待确认" { return TiziPalette.mutedRose }
@@ -82,15 +83,17 @@ struct NetworkCard: View {
                     } message: { Text("按保存的节点、模式和分流规则热更新当前内核。接管方式需单独切换。") }
             }
             Divider()
-            Picker("TUN DNS", selection: Binding(get: { value("policy") == "auto" ? "auto" : "dual" },
+            Picker("TUN DNS", selection: Binding(get: { snapshot["policy"] as? String ?? "dual" },
                                                  set: { controller.setDNSPolicy($0) })) {
                 Text("保持双栈").tag("dual")
+                Text("优先 IPv4").tag("ipv4")
                 Text("自适应").tag("auto")
             }
             .pickerStyle(.segmented)
-            .disabled(controller.busy || !controller.liveTun || controller.helperVersion != "6" || controller.liveMode != "rule" || mismatch)
-            Text("自适应仅在两次确认物理网络只有 IPv4 后暂停内置 DNS 的 AAAA 应答，影响所有使用该解析器的应用。保留双栈入口，无法改变应用已缓存的地址。")
-            Text("探测绑定物理网卡，测试阿里公共 DNS 的 TCP 443 和 UDP 53 往返。结果仅代表探测路径。")
+            .disabled(controller.checkingHealth || controller.busy || !controller.liveTun || controller.helperVersion != "6" || controller.liveMode != "rule" || mismatch)
+            Text("优先 IPv4 会暂停内置 DNS 的 AAAA 应答，影响所有使用它的应用。IPv6 入口继续接管已缓存地址。仅 IPv6 网络请切回保持双栈。")
+            Text("自适应每 5 分钟复查。连续两轮验证 IPv4 可用且 IPv6 探测均失败后暂停 AAAA，确认 IPv6 恢复后重新开启。")
+            Text("物理网卡探测阿里与 Cloudflare 公共 DNS 的 TCP 443 和 UDP 53。每项任一目标响应即为已往返。")
                 .foregroundStyle(.secondary)
             if controller.helperVersion != "6" { Text("助手 v6 支持配置核对和 DNS 自适应。").foregroundStyle(TiziPalette.warmOchre) }
         }

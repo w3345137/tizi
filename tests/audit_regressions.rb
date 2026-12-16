@@ -168,6 +168,40 @@ Dir.mktmpdir('tizi-audit-', '/tmp') do |state|
     check(engine.classify_network({4=>true,6=>true},{'tcp4'=>'已往返','udp4'=>'已往返','tcp6'=>'超时'})=='待确认','IPv6 timeout does not imply IPv4-only')
     check(engine.classify_network({4=>nil,6=>true},{'tcp6'=>'已往返'})=='IPv6 可达','IPv6-only networks keep AAAA')
     check(engine.classify_network({4=>true,6=>nil},{'tcp4'=>'已往返','udp4'=>'超时'})=='待确认','unknown UDP does not trigger adaptation')
+    failures = {'tcp4'=>'已往返','udp4'=>'已往返','tcp6'=>'物理接口无路由','udp6'=>'物理接口无路由',
+                'ipv6_checks'=>['物理接口无路由','超时','不可达','超时']}
+    links = {4=>true,6=>true}
+    kind = engine.classify_network(links, failures)
+    check(kind=='IPv6 探测失败' && engine.desired_aaaa(kind)==false, 'assigned IPv6 with all four checks failing can prefer IPv4')
+    partial = failures.merge('ipv6_checks'=>%w[不可达 超时 已往返 超时], 'udp6'=>'已往返')
+    check(engine.desired_aaaa(engine.classify_network(links,partial)).nil?, 'one UDP success vetoes suppression')
+    check(engine.classify_network(links,failures.merge('udp4'=>'超时'))=='待确认','failed IPv4 checks veto suppression')
+    check(engine.classify_network(links,failures.merge('ipv6_checks'=>%w[不可达 超时 探测异常 超时]))=='待确认','probe exceptions do not count as route failures')
+    outage = {'key'=>'two','kind'=>kind}
+    engine.samples = [outage,dual]
+    expect_error('网络未稳定') { engine.run('dns-policy', {'policy'=>'auto','key'=>'two'}) }
+    check(engine.tun_state['aaaa'], 'one bad round cannot change DNS')
+    engine.samples = [outage,outage]
+    engine.run('dns-policy', {'policy'=>'auto','key'=>'two'})
+    check(!engine.tun_state['aaaa'], 'two rounds on the same network suppress AAAA')
+    engine.samples = [dual,dual]
+    engine.run('dns-policy', {'policy'=>'auto','key'=>'two','background'=>true})
+    check(engine.tun_state['aaaa'], 'automatic recovery on restored IPv6')
+    engine.lost_ack = true
+    expect_error('lost ack') { engine.run('dns-policy', {'policy'=>'ipv4'}) }
+    engine.lost_ack = false
+    check(engine.tun_state['aaaa'] && JSON.parse(File.read(File.join(state,'settings.json')))['dns_policy']=='auto','manual DNS failure restores old policy')
+    engine.run('dns-policy', {'policy'=>'ipv4'})
+    saved = JSON.parse(File.read(File.join(state,'settings.json')))
+    after_restart = IsolatedEngine.new.dedicated_config(engine.runtime_file)
+    check(saved['dns_policy']=='ipv4' && !engine.tun_state['aaaa'] && after_restart['ipv6'] && !after_restart.dig('dns','ipv6'), 'manual preference persists while IPv6 capture stays enabled')
+    manual_rev = engine.tun_state['generation']
+    engine.run('dns-policy', {'policy'=>'ipv4'})
+    check(engine.tun_state['generation']==manual_rev,'same preference skips reload')
+    expect_error('自动策略已取消') { engine.run('dns-policy', {'policy'=>'auto','background'=>true}) }
+    check(engine.tun_state['generation']==manual_rev,'old background event cannot override manual preference')
+    engine.run('dns-policy', {'policy'=>'dual'})
+    check(engine.tun_state['aaaa'] && engine.consistency(true)=='双端一致','manual return to dual stack')
     cross = IsolatedEngine.new
     def cross.set_capture_proxy(enabled); @released = !enabled; end
     File.write(File.join(state,'system-proxy-requested'),'true')
