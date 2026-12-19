@@ -1,4 +1,4 @@
-# Tizi · 梯子 v2.2.0
+# Tizi · 梯子 v2.2.1
 
 macOS 14 及以上版本的 SwiftUI 菜单栏代理客户端，使用 Mihomo 和特权助手 v6。默认采用白名单，未匹配的目标走 `MATCH,DIRECT`。已有的自定义分流与继承策略保留。
 
@@ -49,6 +49,10 @@ AI 实测需要本机已登录的 `codex` 与 `agy` CLI，会向服务提供商�
 
 优先 IPv4 对所有使用该解析器的应用生效，不会清除应用已缓存的 IPv6 地址。仅 IPv6 网络、依赖 DNS64 或只提供 AAAA 的网站可能无法访问，遇到问题请切回保持双栈。DNS 调整涉及 TUN 热加载，不重启内核。
 
+**缓存地址的快速回退**　在 TUN 规则模式下，白名单配合「优先 IPv4」或「自适应」时，若同一网络连续两轮确认 IPv4 TCP 和 UDP 可用且没有可用的原生 IPv6 接口，程序在 TUN 内核的 `MATCH,DIRECT` 前临时加入一条规则。只有来自 IPv6 入口、目的地址在 `2000::/3`、没有解析或嗅探到域名且尚未匹配规则的 TCP 连接会被快速拒绝。客户端自行决定是否重试 IPv4。已命中的规则、内网、UDP 和本地代理端口不受这条规则影响。
+
+菜单栏程序运行时，在网络变更、唤醒、手动检测和每五分钟复查时重新评估。恢复双栈、连续检测无法确认仅有 IPv4 或手动切回「保持双栈」时撤销该规则。仅有 IPv6 探测超时不会开启快速回退。退出菜单栏后内核保留最后的配置，重新打开程序后复查。
+
 连接 → 微信诊断 90 秒。切到微信打开原图或发送测试图片，再返回连接页查看微信记录。面板关闭后仍采样至倒计时结束，半秒一次，最多保留 150 条去重连接，存放于菜单栏程序内存。只记录连接元数据，不读取消息。短连接可能遗漏。已收包和暂无收发均无法单独判断微信业务结果。悬停可查看原地址、远端、嗅探域名、入口、DNS 和策略链。
 
 ## 运行与恢复
@@ -65,6 +69,7 @@ AI 实测需要本机已登录的 `codex` 与 `agy` CLI，会向服务提供商�
 ./scripts/build.sh --staging
 /usr/bin/codesign --verify --strict --deep build/staging/梯子.app
 /usr/bin/ruby tests/audit_regressions.rb
+/usr/bin/ruby tests/ipv6_fallback.rb
 /usr/bin/ruby tests/tun_script_regressions.rb
 /usr/bin/ruby tests/helper_preflight.rb
 ```

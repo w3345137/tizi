@@ -19,7 +19,7 @@ Dir.mktmpdir('tizi-compat-') do |dir|
   abort unless system('/usr/bin/swiftc', main, '-o', tester)
   e = Engine.new
   disk = e.runtime_file
-  candidate = e.dedicated_config(disk)
+  candidate = e.dedicated_config(disk, e.instance_variable_get(:@saved).merge('fast_ipv6'=>true,'dns_policy'=>'ipv4'))
   out, err, result = Open3.capture3(tester,stdin_data:JSON.generate(candidate))
   abort 'helper validation failed' unless result.success?
   puts out

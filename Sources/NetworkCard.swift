@@ -91,7 +91,11 @@ struct NetworkCard: View {
             }
             .pickerStyle(.segmented)
             .disabled(controller.checkingHealth || controller.busy || !controller.liveTun || controller.helperVersion != "6" || controller.liveMode != "rule" || mismatch)
-            Text("优先 IPv4 会暂停内置 DNS 的 AAAA 应答，影响所有使用它的应用。IPv6 入口继续接管已缓存地址。仅 IPv6 网络请切回保持双栈。")
+            if controller.liveTun && controller.liveMode == "rule" && !mismatch && enabled("fast_ipv6") {
+                Text("IPv6 快速回退已启用 · 仅限未匹配规则的无域名公网 TCP 连接").foregroundStyle(TiziPalette.sage)
+            }
+            Text("优先 IPv4 会暂停内置 DNS 的 AAAA 应答。仅 IPv6 网络请切回保持双栈。")
+            Text("白名单下，优先 IPv4 和自适应连续两轮确认仅有 IPv4 后，尝试让客户端尽快改用 IPv4。")
             Text("自适应每 5 分钟复查。连续两轮验证 IPv4 可用且 IPv6 探测均失败后暂停 AAAA，确认 IPv6 恢复后重新开启。")
             Text("物理网卡探测阿里与 Cloudflare 公共 DNS 的 TCP 443 和 UDP 53。每项任一目标响应即为已往返。")
                 .foregroundStyle(.secondary)

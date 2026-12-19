@@ -36,7 +36,7 @@ Dir.mktmpdir('tizi-audit-', '/tmp') do |state|
     def local_system_proxy?; false; end
     def check_outbound; true; end
     attr_accessor :samples
-    def network_sample; samples.shift; end
+    def network_sample; samples.shift || raise('unexpected network probe'); end
     def native_ipv6_possible?; false; end
     def status; {}; end
     def save(settings)
@@ -157,10 +157,18 @@ Dir.mktmpdir('tizi-audit-', '/tmp') do |state|
     engine.samples = [v4,v4]
     engine.run('dns-policy', {'policy'=>'auto','key'=>'one'})
     check(engine.tun_state['aaaa']==false && engine.consistency(true)=='双端一致','v4-only suppresses AAAA without touching whitelist or selectors')
+    guarded = -> { engine.rule_rows(eps.last)[-2] == NetworkHealth::FAST_ROW }
+    check(guarded.call && !engine.rule_rows(eps.first).include?(NetworkHealth::FAST_ROW), 'fast rejection only on TUN, immediately before MATCH')
+    check(engine.rule_rows(eps.last)[-3] == ['Domain','example.test',Engine::POLICY], 'explicit proxy retains priority')
+    %w[custom inherit].each do |policy|
+      other = engine.dedicated_config(config, prefs.merge('fast_ipv6'=>true,'dns_policy'=>'ipv4','rule_policy'=>policy))
+      check(!other['rules'].include?(NetworkHealth::FAST_RULE), "no fast rejection in #{policy}")
+    end
     revision = engine.tun_state['generation']
     engine.samples = [dual,dual]
     engine.run('dns-policy', {'policy'=>'auto','key'=>'two'})
     check(engine.tun_state['aaaa']==true && engine.tun_state['generation']!=revision,'dual stack restores AAAA and revision advances')
+    check(!guarded.call, 'dual stack retires rejection')
     expect_error('后续变更') { engine.restore_tun(revision,'legacy',{},[],'rule') }
     check(engine.tun_state['aaaa']==true,'stale undo refused')
     engine.samples = [dual]
@@ -183,24 +191,48 @@ Dir.mktmpdir('tizi-audit-', '/tmp') do |state|
     check(engine.tun_state['aaaa'], 'one bad round cannot change DNS')
     engine.samples = [outage,outage]
     engine.run('dns-policy', {'policy'=>'auto','key'=>'two'})
-    check(!engine.tun_state['aaaa'], 'two rounds on the same network suppress AAAA')
+    check(!engine.tun_state['aaaa'] && !guarded.call, 'failed probes can suppress AAAA but never reject cached IPv6')
+    engine.samples = [v4,v4]
+    engine.run('dns-policy', {'policy'=>'auto','key'=>'one','background'=>true})
+    check(guarded.call, 'automatic update when only the fallback changes')
+    uncertain = {'key'=>'two','kind'=>'待确认'}
+    engine.samples = [uncertain,uncertain]
+    engine.run('dns-policy', {'policy'=>'auto','key'=>'two','background'=>true})
+    check(!guarded.call && !engine.tun_state['aaaa'], 'uncertain network removes guard while keeping DNS')
     engine.samples = [dual,dual]
     engine.run('dns-policy', {'policy'=>'auto','key'=>'two','background'=>true})
     check(engine.tun_state['aaaa'], 'automatic recovery on restored IPv6')
+    engine.samples = [v4,v4]
     engine.lost_ack = true
     expect_error('lost ack') { engine.run('dns-policy', {'policy'=>'ipv4'}) }
     engine.lost_ack = false
     check(engine.tun_state['aaaa'] && JSON.parse(File.read(File.join(state,'settings.json')))['dns_policy']=='auto','manual DNS failure restores old policy')
+    check(!guarded.call && engine.consistency(true)=='双端一致','lost acknowledgement rolled back temporary rule')
+    engine.samples = [dual,dual]
     engine.run('dns-policy', {'policy'=>'ipv4'})
+    check(!guarded.call && !engine.tun_state['aaaa'], 'manual DNS does not imply unreachable IPv6')
+    engine.samples = [v4,dual]
+    expect_error('网络未稳定') { engine.run('dns-policy', {'policy'=>'ipv4','key'=>'one','background'=>true}) }
+    check(!guarded.call, 'network transition cannot activate rejection')
+    engine.samples = [v4,v4]
+    engine.run('dns-policy', {'policy'=>'ipv4','key'=>'one','background'=>true})
+    check(guarded.call && engine.consistency(true)=='双端一致', 'manual policy adapts even if AAAA already suppressed')
     saved = JSON.parse(File.read(File.join(state,'settings.json')))
     after_restart = IsolatedEngine.new.dedicated_config(engine.runtime_file)
     check(saved['dns_policy']=='ipv4' && !engine.tun_state['aaaa'] && after_restart['ipv6'] && !after_restart.dig('dns','ipv6'), 'manual preference persists while IPv6 capture stays enabled')
+    engine.samples = [v4,v4]
     manual_rev = engine.tun_state['generation']
     engine.run('dns-policy', {'policy'=>'ipv4'})
     check(engine.tun_state['generation']==manual_rev,'same preference skips reload')
     expect_error('自动策略已取消') { engine.run('dns-policy', {'policy'=>'auto','background'=>true}) }
     check(engine.tun_state['generation']==manual_rev,'old background event cannot override manual preference')
+    engine.samples = [dual,dual]
+    engine.run('dns-policy', {'policy'=>'ipv4','key'=>'two','background'=>true})
+    check(!guarded.call && !engine.tun_state['aaaa'], 'native IPv6 recovery keeps manual DNS preference')
+    engine.samples = [v4,v4]
+    engine.run('dns-policy', {'policy'=>'ipv4'})
     engine.run('dns-policy', {'policy'=>'dual'})
+    check(!guarded.call, 'manual dual removes fast fallback immediately')
     check(engine.tun_state['aaaa'] && engine.consistency(true)=='双端一致','manual return to dual stack')
     cross = IsolatedEngine.new
     def cross.set_capture_proxy(enabled); @released = !enabled; end

@@ -112,9 +112,21 @@ module NetworkHealth
     api('rules',socket_path:ep).fetch('rules').map { |r| r.values_at('type','payload','proxy') }
   end
 
-  def expected_tun_rows(rows)
+  # Only reject an unclassified literal on the dedicated v6 listener. Known
+  # domains may still resolve to IPv4 or be routed to a proxy by the user.
+  FAST_RULE = 'AND,((IN-NAME,tizi-ipv6),(NETWORK,tcp),(DOMAIN-REGEX,^$),(IP-CIDR6,2000::/3,no-resolve)),REJECT'
+  FAST_ROW = ['AND','((InName,tizi-ipv6) && (Network,tcp) && (DomainRegex,^$) && (IPCIDR,2000::/3))','REJECT'].freeze
+
+  def fallback_eligible?(settings, terminal)
+    %w[ipv4 auto].include?(settings['dns_policy']) && settings['rule_policy'] == 'whitelist' &&
+      terminal == 'MATCH,DIRECT'
+  end
+
+  def expected_tun_rows(rows, settings = @saved)
     prefix = %w[mihomo-user ApexCore bindrive-tsnet].map { |n| ['ProcessName', n, 'DIRECT'] }
-    prefix + rows.reject { |rule| prefix.include?(rule) }
+    result = prefix + rows.reject { |rule| prefix.include?(rule) }
+    result.insert(-2, FAST_ROW) if settings['fast_ipv6']
+    result
   end
 
   def rule_match?(lines, rows)
@@ -208,6 +220,12 @@ module NetworkHealth
     if tun && helper_version == Engine::HELPER_TARGET_VERSION
       state = tun_state
       info['aaaa'] = state['aaaa']
+      info['fast_ipv6'] = @saved['fast_ipv6'] == true
+      if info['consistency'] == '双端一致' && disk.dig('dns','enable')
+        target = info['kind'] == '仅 IPv4' && fallback_eligible?(@saved, disk['rules'].last)
+        dns_change = info['policy'] == 'auto' && !info['recommended_aaaa'].nil? && info['recommended_aaaa'] != state['aaaa']
+        info['needs_update'] = dns_change || target != info['fast_ipv6']
+      end
       info['generation'] = state['generation']
       info['owned'] = state['owned']
       info['geo'] = state.fetch('geo',{}).size == 3 && state['geo'].all? do |file, digest|
@@ -229,22 +247,31 @@ module NetworkHealth
     raise '请先核对双端配置' unless consistency(true) == '双端一致' && !File.exist?(pending_path)
     state = tun_state
     raise 'TUN 版本已变化' if @saved['generation'] && state['generation'] != @saved['generation']
-    raise '自动策略已取消' if input['background'] && @saved['dns_policy'] != 'auto'
+    raise '自动策略已取消' if input['background'] && @saved['dns_policy'] != policy
     disk = runtime_file
     raise '当前内核 DNS 未启用' unless disk.dig('dns','enable')
+    s = @saved.merge('dns_policy'=>policy, 'tun'=>true)
     enabled = policy != 'ipv4'
-    if policy == 'auto'
+    fast = false
+    eligible = fallback_eligible?(s, disk['rules'].last)
+    if policy == 'auto' || eligible
       first = network_sample
-      raise '网络已变化，等待下次检测' unless first['key'] == input['key']
+      if (policy == 'auto' || input['background']) && first['key'] != input['key']
+        raise '网络已变化，等待下次检测'
+      end
       sleep 1.0
       second = network_sample
-      raise '网络未稳定，保留原配置' unless first.values_at('key','kind') == second.values_at('key','kind') && second['kind'] != '待确认'
-      enabled = desired_aaaa(second['kind'])
-      raise '网络未稳定，保留原配置' if enabled.nil?
-      raise '物理接口已变化' if second['key'] != input['key']
+      raise '网络未稳定，保留原配置' unless first.values_at('key','kind') == second.values_at('key','kind')
+      fast = eligible && second['kind'] == '仅 IPv4'
+      if policy == 'auto'
+        enabled = desired_aaaa(second['kind'])
+        # On an uncertain network, retire a previous rejection without changing DNS.
+        enabled = state['aaaa'] if enabled.nil? && @saved['fast_ipv6']
+        raise '网络未稳定，保留原配置' if enabled.nil?
+      end
     end
-    s = @saved.merge('dns_policy'=>policy, 'dns_aaaa'=>enabled, 'tun'=>true)
-    if state['aaaa'] == enabled
+    s.merge!('dns_aaaa'=>enabled, 'fast_ipv6'=>fast)
+    if state['aaaa'] == enabled && fast == !!@saved['fast_ipv6']
       save(s)
     else
       raise '策略已变化，请重新检测' unless api('configs')['mode']=='rule' && tun_active? && !local_system_proxy?

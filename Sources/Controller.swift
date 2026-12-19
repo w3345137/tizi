@@ -107,7 +107,7 @@ final class Controller: NSObject, ObservableObject, NSPopoverDelegate {
         adaptiveTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.liveTun, self.liveMode == "rule", !self.checkingHealth,
-                      !self.busy, self.health["policy"] as? String == "auto" else { return }
+                      !self.busy, self.health["policy"] as? String != "dual" else { return }
                 self.scheduleHealth()
             }
         }
@@ -175,12 +175,11 @@ final class Controller: NSObject, ObservableObject, NSPopoverDelegate {
                 self.health = snapshot
                 if let observed = snapshot["tun"] as? Bool, observed != self.liveTun { self.refreshFullStatus() }
                 guard !self.busy, self.liveTun, !self.usingTizi, self.liveMode == "rule",
-                      self.helperVersion == "6", snapshot["policy"] as? String == "auto",
+                      self.helperVersion == "6", let policy = snapshot["policy"] as? String, ["auto", "ipv4"].contains(policy),
                       snapshot["pending"] as? Bool == false, snapshot["consistency"] as? String == "双端一致",
                       snapshot["v4_entry"] as? Bool == true, snapshot["v6_entry"] as? Bool == true,
-                      let target = snapshot["recommended_aaaa"] as? Bool,
-                      let aaaa = snapshot["aaaa"] as? Bool, aaaa != target else { return }
-                self.setDNSPolicy("auto", background: true)
+                      snapshot["needs_update"] as? Bool == true else { return }
+                self.setDNSPolicy(policy, background: true)
             }
         }
         nextCheck = work

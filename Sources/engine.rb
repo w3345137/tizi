@@ -1049,6 +1049,7 @@ class Engine
     previous = runtime_file
     local = config.merge('tun' => config.fetch('tun').merge('enable' => false))
     tun = online && settings['tun']
+    settings['fast_ipv6'] = false unless tun && fallback_eligible?(settings, local.fetch('rules').last)
     raise '请先升级特权助手，以便在当前 TUN 上热更新配置。' if tun && helper_version != HELPER_TARGET_VERSION
     sockets = online ? [@socket] : []
     sockets << tun_endpoint if tun
@@ -1098,7 +1099,13 @@ class Engine
           end
         end
         signatures = sockets.map do |ep|
-          apply_choices(ep, desired)
+          if dns_only
+            previous_choices = old_choices.fetch(ep)
+            apply_choices(ep, previous_choices) if ep != @socket
+            raise '更新期间节点选择发生变化' unless selections(ep) == previous_choices
+          else
+            apply_choices(ep, desired)
+          end
           raise '分流模式与运行配置不符。' unless api('configs', socket_path: ep)['mode'] == config['mode']
           proxies = api('proxies', socket_path: ep).fetch('proxies')
           raise '运行内核缺少新配置的节点。' unless local.fetch('proxies').all? { |p| proxies.key?(p.fetch('name')) }
@@ -1107,7 +1114,7 @@ class Engine
         raise '本地规则读回数量不符。' unless signatures.first.size == local.fetch('rules').size
         raise '本地规则内容读回不符。' unless rule_match?(local.fetch('rules'), signatures.first)
         if tun
-          expected = expected_tun_rows(signatures.first)
+          expected = expected_tun_rows(signatures.first, settings)
           raise 'TUN 规则与本地配置不一致。' unless expected == signatures.last
         end
         check_outbound if tun || local_system_proxy?
@@ -1283,9 +1290,9 @@ class Engine
     token = SecureRandom.uuid
     # Only an explicit manual preference survives a fresh capture. Auto probes again.
     initial_aaaa = @saved['dns_policy'] != 'ipv4'
-    helper_command('tun.start', {'config' => dedicated_config(config, @saved.merge('dns_aaaa'=>initial_aaaa)), 'generation'=>token}, 120)
+    helper_command('tun.start', {'config' => dedicated_config(config, @saved.merge('dns_aaaa'=>initial_aaaa, 'fast_ipv6'=>false)), 'generation'=>token}, 120)
     raise 'TUN 启动版本不符' unless tun_state['generation'] == token
-    @saved.merge!('generation'=>token,'dns_aaaa'=>initial_aaaa)
+    @saved.merge!('generation'=>token,'dns_aaaa'=>initial_aaaa, 'fast_ipv6'=>false)
   end
 
   def dedicated_config(config, settings = @saved)
@@ -1321,6 +1328,9 @@ class Engine
     end
     prefix_rules = ['PROCESS-NAME,mihomo-user,DIRECT', 'PROCESS-NAME,ApexCore,DIRECT', 'PROCESS-NAME,bindrive-tsnet,DIRECT']
     dedicated['rules'] = prefix_rules + Array(config['rules']).reject { |r| prefix_rules.include?(r) }
+    if settings['fast_ipv6'] && fallback_eligible?(settings, dedicated['rules'].last)
+      dedicated['rules'].insert(-2, FAST_RULE)
+    end
     dedicated
   end
 
