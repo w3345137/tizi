@@ -30,8 +30,8 @@ class Engine
   POLICY_OPENAI = 'AI · OpenAI'
   POLICY_GOOGLE = 'AI · Google'
   HELPER_SOCKET = '/var/run/local.bin.tizi.helper.sock'
-  HELPER_TARGET_VERSION = '6'
-  SUPPORTED_HELPER_VERSIONS = %w[1 2 3 4 5 6].freeze
+  HELPER_TARGET_VERSION = '7'
+  SUPPORTED_HELPER_VERSIONS = %w[1 2 3 4 5 6 7].freeze
 
   DEFAULT_BYPASS = [
     '127.0.0.1', 'localhost', '*.local', '169.254/16',
@@ -83,7 +83,7 @@ class Engine
   end
 
   def tun_endpoint
-    %w[4 5 6].include?(helper_version) ? HELPER_SOCKET : tun_socket_path
+    helper_version.to_i >= 4 ? HELPER_SOCKET : tun_socket_path
   end
 
   def parse_yaml_string(content)
@@ -1049,7 +1049,8 @@ class Engine
     previous = runtime_file
     local = config.merge('tun' => config.fetch('tun').merge('enable' => false))
     tun = online && settings['tun']
-    settings['fast_ipv6'] = false unless tun && fallback_eligible?(settings, local.fetch('rules').last)
+    settings['fast_ipv6'] = false
+    settings['ipv6_entry'] = true unless tun && fallback_eligible?(settings, local.fetch('rules').last)
     raise '请先升级特权助手，以便在当前 TUN 上热更新配置。' if tun && helper_version != HELPER_TARGET_VERSION
     sockets = online ? [@socket] : []
     sockets << tun_endpoint if tun
@@ -1096,6 +1097,9 @@ class Engine
           raise 'TUN 提交版本不符' unless applied['generation'] == token
           if config.dig('dns','enable') && applied['aaaa'] != request['config'].dig('dns','ipv6')
             raise 'TUN DNS 配置读回不符'
+          end
+          if applied.key?('ipv6_entry') && applied['ipv6_entry'] != request['config']['ipv6']
+            raise 'TUN IPv6 入口配置读回不符'
           end
         end
         signatures = sockets.map do |ep|
@@ -1290,9 +1294,9 @@ class Engine
     token = SecureRandom.uuid
     # Only an explicit manual preference survives a fresh capture. Auto probes again.
     initial_aaaa = @saved['dns_policy'] != 'ipv4'
-    helper_command('tun.start', {'config' => dedicated_config(config, @saved.merge('dns_aaaa'=>initial_aaaa, 'fast_ipv6'=>false)), 'generation'=>token}, 120)
+    helper_command('tun.start', {'config' => dedicated_config(config, @saved.merge('dns_aaaa'=>initial_aaaa, 'ipv6_entry'=>true, 'fast_ipv6'=>false)), 'generation'=>token}, 120)
     raise 'TUN 启动版本不符' unless tun_state['generation'] == token
-    @saved.merge!('generation'=>token,'dns_aaaa'=>initial_aaaa, 'fast_ipv6'=>false)
+    @saved.merge!('generation'=>token,'dns_aaaa'=>initial_aaaa, 'ipv6_entry'=>true, 'fast_ipv6'=>false)
   end
 
   def dedicated_config(config, settings = @saved)
@@ -1301,10 +1305,12 @@ class Engine
     excludes = Array(tun_cfg['route-exclude-address']).map(&:to_s)
     %w[100.64.0.0/10].each { |cidr| excludes << cidr unless excludes.include?(cidr) }
     tun_cfg['route-exclude-address'] = excludes
-    # Keep the primary gVisor instance IPv4-only so existing TCP flows survive the upgrade.
-    # The helper adds a fixed IPv6-only TUN listener to the same Mihomo routing engine.
-    dedicated['ipv6'] = true
-    dedicated['dns']['ipv6'] = settings.fetch('dns_aaaa',true) if dedicated['dns'].is_a?(Hash)
+    # Keep the primary gVisor instance IPv4-only so existing TCP flows survive reloads.
+    # The helper attaches or removes the dedicated IPv6 TUN listener (utun479) based on ipv6.
+    ipv6_entry = settings.fetch('ipv6_entry', true) != false
+    ipv6_entry = true unless fallback_eligible?(settings, Array(config['rules']).last)
+    dedicated['ipv6'] = ipv6_entry
+    dedicated['dns']['ipv6'] = ipv6_entry && settings.fetch('dns_aaaa', true) if dedicated['dns'].is_a?(Hash)
     tun_cfg['inet6-address'] = []
     dedicated['tun'] = tun_cfg
     # Prevent TUN TLS sniffer from rewriting REALITY/VLESS proxy handshakes (e.g. servername=www.apple.com)
@@ -1328,9 +1334,6 @@ class Engine
     end
     prefix_rules = ['PROCESS-NAME,mihomo-user,DIRECT', 'PROCESS-NAME,ApexCore,DIRECT', 'PROCESS-NAME,bindrive-tsnet,DIRECT']
     dedicated['rules'] = prefix_rules + Array(config['rules']).reject { |r| prefix_rules.include?(r) }
-    if settings['fast_ipv6'] && fallback_eligible?(settings, dedicated['rules'].last)
-      dedicated['rules'].insert(-2, FAST_RULE)
-    end
     dedicated
   end
 
@@ -1440,7 +1443,7 @@ class Engine
 
   def update_geo
     tun = tun_active?
-    raise '更新前请升级助手 v6' if tun && helper_version != HELPER_TARGET_VERSION
+    raise '更新前请升级助手 v7' if tun && helper_version != HELPER_TARGET_VERSION
     raise '配置待核对，请先检查网络健康' if File.exist?(pending_path) || (tun && consistency(true) != '双端一致')
     before = tun_state if tun
     Dir.mktmpdir('geo-', STATE) do |dir|

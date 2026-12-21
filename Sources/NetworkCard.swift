@@ -7,9 +7,11 @@ struct NetworkCard: View {
     private var snapshot: JSONObject { controller.health }
     private func value(_ key: String) -> String { snapshot[key] as? String ?? "待检测" }
     private func enabled(_ key: String) -> Bool { snapshot[key] as? Bool == true }
+    private var expectedV6: Bool { (snapshot["ipv6_entry"] as? Bool) ?? true }
+    private var ipv4OnlyActive: Bool { !expectedV6 && !enabled("v6_entry") }
     private var mismatch: Bool {
         enabled("pending") || (!snapshot.isEmpty && !["仅本地","双端一致"].contains(value("consistency")))
-            || (controller.liveTun && !snapshot.isEmpty && (!enabled("v4_entry") || !enabled("v6_entry")))
+            || (controller.liveTun && !snapshot.isEmpty && (!enabled("v4_entry") || enabled("v6_entry") != expectedV6))
             || (value("intent") == "tun" && !controller.liveTun)
             || (value("intent") == "system" && !controller.usingTizi)
     }
@@ -22,17 +24,16 @@ struct NetworkCard: View {
         if controller.checkingHealth { return "检测中…" }
         if snapshot["failure"] != nil { return "读取失败" }
         if mismatch { return "接管状态待核对" }
-        let policy = controller.liveTun && value("policy") == "ipv4" ? "优先 IPv4 · " : ""
-        return policy + value("kind") + " · " + value("consistency")
+        if value("kind") == "待确认" { return "网络待确认" }
+        return value("consistency")
     }
     private var color: Color {
-        if mismatch || value("kind") == "待确认" { return TiziPalette.mutedRose }
-        if value("kind") == "仅 IPv4" && controller.liveTun && !enabled("aaaa") && snapshot["aaaa"] != nil { return TiziPalette.sage }
-        return value("kind") == "双栈" ? TiziPalette.sage : TiziPalette.warmOchre
+        if mismatch || value("kind") == "待确认" || snapshot["failure"] != nil { return TiziPalette.mutedRose }
+        return TiziPalette.sage
     }
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 7) {
             Image(systemName: "waveform.path.ecg").foregroundStyle(color)
             Text("网络健康").fontWeight(.medium)
             Text(title).foregroundStyle(color).lineLimit(1)
@@ -43,8 +44,8 @@ struct NetworkCard: View {
                 .popover(isPresented: $expanded, arrowEdge: .trailing) { details }
         }
         .font(.caption).buttonStyle(.plain)
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .lightModernCard(cornerRadius: 9, tint: color)
+        .padding(.horizontal, 9).padding(.vertical, 5)
+        .lightModernCard(cornerRadius: 8, tint: color)
     }
 
     private func row(_ label: String, _ text: String) -> some View {
@@ -64,9 +65,11 @@ struct NetworkCard: View {
             row("IPv4", "TCP " + value("tcp4") + " · UDP " + value("udp4"))
             row("IPv6", "TCP " + value("tcp6") + " · UDP " + value("udp6"))
             if controller.liveTun {
-                row("虚拟入口", (enabled("v4_entry") ? "IPv4 已路由" : "IPv4 未确认") + (enabled("v6_entry") ? " · IPv6 已路由" : " · IPv6 未确认"))
+                let v6Label = ipv4OnlyActive ? "IPv6 已关闭（纯 IPv4）"
+                    : (enabled("v6_entry") == expectedV6 ? (enabled("v6_entry") ? "IPv6 已路由" : "IPv6 已关闭") : "IPv6 待核对")
+                row("虚拟入口", (enabled("v4_entry") ? "IPv4 已路由" : "IPv4 未确认") + " · " + v6Label)
                 if let counts = snapshot["responses"] as? [Int], counts.count == 2 {
-                    row("有回包的活跃连接", "IPv4 入口 \(counts[0]) · IPv6 入口 \(counts[1])")
+                    row("有回包的活跃连接", ipv4OnlyActive ? "IPv4 入口 \(counts[0])" : "IPv4 入口 \(counts[0]) · IPv6 入口 \(counts[1])")
                 }
                 row("DNS 应答配置", dns)
                 if snapshot["geo"] != nil { row("两端 Geo 文件", enabled("geo") ? "一致" : "存在差异") }
@@ -90,16 +93,16 @@ struct NetworkCard: View {
                 Text("自适应").tag("auto")
             }
             .pickerStyle(.segmented)
-            .disabled(controller.checkingHealth || controller.busy || !controller.liveTun || controller.helperVersion != "6" || controller.liveMode != "rule" || mismatch)
-            if controller.liveTun && controller.liveMode == "rule" && !mismatch && enabled("fast_ipv6") {
-                Text("IPv6 快速回退已启用 · 仅限未匹配规则的无域名公网 TCP 连接").foregroundStyle(TiziPalette.sage)
+            .disabled(controller.checkingHealth || controller.busy || !controller.liveTun || controller.helperVersion != "7" || controller.liveMode != "rule" || mismatch)
+            if controller.liveTun && controller.liveMode == "rule" && !mismatch && ipv4OnlyActive {
+                Text("纯 IPv4 入口已启用 · 已卸载虚拟 IPv6 路由，恢复双栈时自动挂回").foregroundStyle(TiziPalette.sage)
             }
             Text("优先 IPv4 会暂停内置 DNS 的 AAAA 应答。仅 IPv6 网络请切回保持双栈。")
-            Text("白名单下，优先 IPv4 和自适应连续两轮确认仅有 IPv4 后，尝试让客户端尽快改用 IPv4。")
-            Text("自适应每 5 分钟复查。连续两轮验证 IPv4 可用且 IPv6 探测均失败后暂停 AAAA，确认 IPv6 恢复后重新开启。")
+            Text("白名单下，优先 IPv4 和自适应连续两轮确认仅有 IPv4 后，自动卸载虚拟 IPv6 入口（utun479），避免应用误判支持 IPv6。")
+            Text("自适应每 5 分钟复查。连续两轮验证 IPv4 可用且 IPv6 探测均失败后暂停 AAAA，确认 IPv6 恢复后重新开启并挂回双栈入口。")
             Text("物理网卡探测阿里与 Cloudflare 公共 DNS 的 TCP 443 和 UDP 53。每项任一目标响应即为已往返。")
                 .foregroundStyle(.secondary)
-            if controller.helperVersion != "6" { Text("助手 v6 支持配置核对和 DNS 自适应。").foregroundStyle(TiziPalette.warmOchre) }
+            if controller.helperVersion != "7" { Text("助手 v7 支持按需卸载虚拟 IPv6 入口、配置核对和 DNS 自适应。").foregroundStyle(TiziPalette.warmOchre) }
         }
         .fixedSize(horizontal: false, vertical: true)
         .font(.caption).controlSize(.small).padding(16).frame(width: 356)

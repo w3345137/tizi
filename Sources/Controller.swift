@@ -175,9 +175,10 @@ final class Controller: NSObject, ObservableObject, NSPopoverDelegate {
                 self.health = snapshot
                 if let observed = snapshot["tun"] as? Bool, observed != self.liveTun { self.refreshFullStatus() }
                 guard !self.busy, self.liveTun, !self.usingTizi, self.liveMode == "rule",
-                      self.helperVersion == "6", let policy = snapshot["policy"] as? String, ["auto", "ipv4"].contains(policy),
+                      self.helperVersion == "7", let policy = snapshot["policy"] as? String, ["auto", "ipv4"].contains(policy),
                       snapshot["pending"] as? Bool == false, snapshot["consistency"] as? String == "双端一致",
-                      snapshot["v4_entry"] as? Bool == true, snapshot["v6_entry"] as? Bool == true,
+                      snapshot["v4_entry"] as? Bool == true,
+                      (snapshot["v6_entry"] as? Bool) == ((snapshot["ipv6_entry"] as? Bool) ?? true),
                       snapshot["needs_update"] as? Bool == true else { return }
                 self.setDNSPolicy(policy, background: true)
             }

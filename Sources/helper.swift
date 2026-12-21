@@ -3,7 +3,7 @@ import Darwin
 
 import CryptoKit
 
-let helperVersion = "6"
+let helperVersion = "7"
 let socketPath = "/var/run/local.bin.tizi.helper.sock"
 let installDir = "/Library/PrivilegedHelperTools/local.bin.tizi.helper"
 let uidPath = installDir + "/allowed-uid"
@@ -207,8 +207,11 @@ func tunSnapshot(_ peer: uid_t) -> [String: Any] {
         }
     }
     let dns = config?["dns"] as? [String: Any]
+    let listeners = config?["listeners"] as? [[String: Any]] ?? []
+    let hasIPv6 = listeners.contains { ($0["name"] as? String) == "tizi-ipv6" }
     return ["ok": true, "generation": revision(peer), "geo": geo,
             "aaaa": dns?["ipv6"] as? Bool == true && dns?["enable"] as? Bool == true,
+            "ipv6_entry": hasIPv6,
             "owned": FileManager.default.fileExists(atPath: base + "/proxy.plist")]
 }
 
@@ -218,7 +221,7 @@ func validTunInputs(_ config: [String: Any]) -> Bool {
              "strict-route","route-exclude-address","dns-hijack","inet6-address","mtu"]),
           tun["auto-route"] as? Bool == true, tun["auto-detect-interface"] as? Bool == true,
           (tun["inet6-address"] as? [String]) == [],
-          config["ipv6"] as? Bool == true,
+          config["ipv6"] is Bool,
           let proxies = config["proxies"] as? [[String: Any]] else { return false }
     if let dns = config["dns"] as? [String: Any], dns["listen"] != nil { return false }
     for name in ["proxy-providers","rule-providers"] where config[name] != nil {
@@ -354,6 +357,8 @@ func handle(_ fd: Int32, peer: uid_t) {
                     "route-exclude-address": Array(Set(localRanges + exclusions)).sorted(),
                     "dns-hijack": ["any:53"]
                 ] as [String: Any]]
+            } else {
+                config.removeValue(forKey: "listeners")
             }
             guard let payload = try? JSONSerialization.data(withJSONObject: config, options: [.withoutEscapingSlashes]), payload.count <= 1_572_864 else {
                 failure(fd, "TUN 配置过大")

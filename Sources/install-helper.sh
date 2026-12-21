@@ -117,7 +117,7 @@ done
       socket.write(JSON.generate("command" => "ping"))
       socket.close_write
       reply = JSON.parse(socket.read)
-      abort "新版特权助手未就绪" unless reply["ok"] && reply["version"] == "6"
+      abort "新版特权助手未就绪" unless reply["ok"] && reply["version"] == "7"
     end
   end
 ' "$socket"

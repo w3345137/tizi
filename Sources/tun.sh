@@ -15,14 +15,25 @@ has_ipv6_listener() {
   /usr/bin/ruby -rjson -e 'exit(Array(JSON.parse(File.read(ARGV[0]))["listeners"]).any? { |l| l["name"] == "tizi-ipv6" } ? 0 : 1)' "$1"
 }
 ipv6_ready() {
-  has_ipv6_listener "$1" || return 0
-  /sbin/ifconfig utun479 2>/dev/null | /usr/bin/grep -q 'inet6 fdfe:dcba:9876::1 ' &&
-    /sbin/route -n get -inet6 2001:db8::1 2>/dev/null | /usr/bin/grep -Eq 'interface: utun479$'
+  if has_ipv6_listener "$1"; then
+    /sbin/ifconfig utun479 2>/dev/null | /usr/bin/grep -q 'inet6 fdfe:dcba:9876::1 ' &&
+      /sbin/route -n get -inet6 2001:db8::1 2>/dev/null | /usr/bin/grep -Eq 'interface: utun479$'
+  else
+    ! /sbin/ifconfig utun479 >/dev/null 2>&1 &&
+      ! /sbin/route -n get -inet6 2001:db8::1 2>/dev/null | /usr/bin/grep -Eq 'interface: utun479$'
+  fi
 }
 entries_ready() {
   /sbin/ifconfig utun478 2>/dev/null | /usr/bin/grep -q 'inet ' &&
     /sbin/route -n get -inet 192.0.2.1 2>/dev/null | /usr/bin/grep -Eq 'interface: utun478$' &&
     ipv6_ready "$1"
+}
+wait_entries_ready() {
+  for _ in {1..25}; do
+    if entries_ready "$1"; then return 0; fi
+    /bin/sleep 0.1
+  done
+  return 1
 }
 stop() {
   if running; then /bin/launchctl bootout "system/$label" || return 1; fi
@@ -65,9 +76,9 @@ if [[ "$action" == reload || "$action" == geo || "$action" == rollback ]]; then
       done
     }
     if /usr/bin/curl -qfsS --max-time 100 --noproxy '*' --unix-socket "$sock" -X POST http://localhost/configs/geo &&
-       verify_geo && reload_current && entries_ready "$cfg"; then exit 0; fi
+       verify_geo && reload_current && wait_entries_ready "$cfg"; then exit 0; fi
     for file in "${files[@]}"; do /bin/mv "$stage/$file" "$base/current/$file"; done
-    reload_current && entries_ready "$cfg" || { echo 'Geo 恢复未完成' >&2; exit 1; }
+    reload_current && wait_entries_ready "$cfg" || { echo 'Geo 恢复未完成' >&2; exit 1; }
     exit 1
   fi
   candidate=${3:-"$base/previous-config.json"}
@@ -78,9 +89,9 @@ if [[ "$action" == reload || "$action" == geo || "$action" == rollback ]]; then
   /usr/bin/install -m 600 "$candidate" "$stage/new"
   /bin/cp "$cfg" "$stage/original"
   /bin/mv "$stage/new" "$cfg"
-  if reload_current && entries_ready "$cfg" && /bin/mv "$stage/original" "$base/previous-config.json"; then exit 0; fi
+  if reload_current && wait_entries_ready "$cfg" && /bin/mv "$stage/original" "$base/previous-config.json"; then exit 0; fi
   /bin/mv "$stage/original" "$cfg"
-  reload_current && entries_ready "$cfg" || { echo 'TUN 热更新失败，旧配置恢复失败' >&2; exit 1; }
+  reload_current && wait_entries_ready "$cfg" || { echo 'TUN 热更新失败，旧配置恢复失败' >&2; exit 1; }
   echo 'TUN 热更新失败，已恢复旧配置' >&2
   exit 1
 fi

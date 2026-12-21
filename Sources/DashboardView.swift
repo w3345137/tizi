@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-// MARK: - 精简 3 页签莫兰迪轻现代主看板（546pt 固定宽度，切页零高度跳动）
+// MARK: - 精简 3 页签莫兰迪轻现代主看板（516pt 紧凑固定宽度，切页零高度跳动）
 // 总览（控制 + 农夫山泉剩余额度 + 全量节点与 Codex/反重力综合测速榜）| 分流 | 连接
 // 订阅管理与系统设置为返回式子页，彻底消除总览 / 节点 / 订阅 / 测速的重复界面。
 
@@ -46,7 +46,7 @@ struct DashboardView: View {
 
     private var uniformBodyHeight: CGFloat {
         let visibleHeight = NSScreen.main?.visibleFrame.height ?? 800
-        return min(540, max(400, visibleHeight - 165))
+        return min(476, max(380, visibleHeight - 200))
     }
 
     private var inSubpage: Bool {
@@ -63,8 +63,8 @@ struct DashboardView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .padding(.horizontal, 14)
-                .padding(.vertical, 9)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
                 .onChange(of: controller.selectedSection) { _, _ in
                     controller.updateConnectionPolling()
                 }
@@ -92,16 +92,16 @@ struct DashboardView: View {
                 TiziToastBanner(toast: toast) {
                     controller.dismissToast()
                 }
-                .padding(.horizontal, 14)
-                .padding(.bottom, 8)
+                .padding(.horizontal, 11)
+                .padding(.bottom, 6)
             }
 
             Divider().opacity(0.6)
             footerBar
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
+                .padding(.horizontal, 11)
+                .padding(.vertical, 5)
         }
-        .frame(width: 546)
+        .frame(width: 516)
         .alert("逐条切换极速版线路进行测速？", isPresented: $confirmApexTest) {
             Button("取消", role: .cancel) {}
             Button("开始测速") { controller.startApexRanking(resume: resumeApexTest, sharedSwitch: true) }
@@ -148,9 +148,9 @@ struct DashboardView: View {
     }
 
     private var overviewPage: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 6) {
             // 1) 紧凑页头
-            HStack(spacing: 9) {
+            HStack(spacing: 8) {
                 LightModernHeaderIcon(
                     systemName: controller.liveTun ? "shield.lefthalf.filled" : "point.3.connected.trianglepath.dotted",
                     tint: overviewAccentColor
@@ -242,9 +242,9 @@ struct DashboardView: View {
                 }
             }
 
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("接管方式").font(.caption.weight(.semibold))
+            HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("接管方式").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                     Picker("接管方式", selection: Binding(
                         get: { controller.captureMode },
                         set: { controller.setCaptureMode($0) }
@@ -260,11 +260,12 @@ struct DashboardView: View {
                     .labelsHidden()
                     .disabled(controller.busy || (!controller.online && controller.captureMode == "off"))
                 }
-                .padding(8)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
                 .frame(maxWidth: .infinity)
-                .lightModernCard(cornerRadius: 10)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("分流模式").font(.caption.weight(.semibold))
+                .lightModernCard(cornerRadius: 9)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("分流模式").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
                     Picker("分流模式", selection: Binding(
                         get: { controller.liveMode },
                         set: { controller.setMode($0) }
@@ -277,12 +278,13 @@ struct DashboardView: View {
                     .labelsHidden()
                     .disabled(!controller.online || controller.busy)
                 }
-                .padding(8)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
                 .frame(maxWidth: .infinity)
-                .lightModernCard(cornerRadius: 10)
+                .lightModernCard(cornerRadius: 9)
             }
 
-            // 3) 农夫山泉剩余额度条（+ Clash Verge 副额度）
+            // 3) 农夫山泉剩余额度条 + 网络健康条
             quotaStripCard
             NetworkCard(controller: controller)
 
@@ -292,7 +294,7 @@ struct DashboardView: View {
                     Image(systemName: "arrow.up.circle.fill")
                         .font(.caption)
                         .foregroundStyle(TiziPalette.warmOchre)
-                    Text("助手 v6 支持配置对账、条件回滚和 DNS 自适应")
+                    Text("助手 v7 支持按需卸载虚拟 IPv6 入口、配置对账和条件回滚")
                         .font(.caption2)
                         .lineLimit(1)
                     Spacer()
@@ -304,9 +306,9 @@ struct DashboardView: View {
                     .tint(TiziPalette.warmOchre)
                     .controlSize(.mini)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .lightModernCard(cornerRadius: 9, tint: TiziPalette.warmOchre)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .lightModernCard(cornerRadius: 8, tint: TiziPalette.warmOchre)
             }
 
             if controller.testingAI {
@@ -344,57 +346,56 @@ struct DashboardView: View {
             unifiedNodesCard
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 7)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
-    // 农夫山泉剩余额度条（含 Clash Verge 副额度与极速版状态）
+    // 农夫山泉紧凑单行剩余额度条
     private var quotaStripCard: some View {
-        HStack(alignment: .top, spacing: 8) {
-            quotaColumn("Clash Verge", quota: controller.baselineQuota, farm: false)
-            quotaColumn("农夫山泉", quota: controller.apexQuota, farm: true)
-        }
-    }
-
-    private func quotaColumn(_ title: String, quota: QuotaInfo?, farm: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(title).font(.caption.weight(.semibold))
-                Spacer()
-                if farm && controller.followsApex {
-                    if controller.apexRunning {
-                        Text("极速版在线").foregroundStyle(TiziPalette.sage)
-                    } else {
-                        Button("打开极速版") { controller.openApexApp() }
-                    }
-                } else if farm {
-                    Text("独立直连").foregroundStyle(TiziPalette.sage)
-                } else if !farm {
-                    Button("订阅管理") {
-                        controller.showingSystemSettings = false
-                        controller.showingSubscriptions = true
-                    }
+        let quota = controller.apexQuota
+        return HStack(spacing: 8) {
+            Text("农夫山泉")
+                .font(.caption.weight(.semibold))
+            if controller.followsApex {
+                if controller.apexRunning {
+                    Text("极速版在线")
+                        .font(.caption2)
+                        .foregroundStyle(TiziPalette.sage)
+                } else {
+                    Button("打开极速版") { controller.openApexApp() }
+                        .font(.caption2)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(TiziPalette.slateBlue)
                 }
+            } else {
+                Text("独立直连")
+                    .font(.caption2)
+                    .foregroundStyle(TiziPalette.sage)
             }
-            .font(.caption2)
-            .buttonStyle(.plain)
             if let q = quota {
+                if q.total > 0 {
+                    ProgressView(value: q.remainingFraction)
+                        .tint(q.remainingFraction < 0.15 ? TiziPalette.mutedRose : TiziPalette.sage)
+                        .frame(maxWidth: .infinity)
+                } else {
+                    Spacer(minLength: 4)
+                }
                 HStack(spacing: 3) {
                     Text("剩余 " + formatQuotaGB(q.remaining)).fontWeight(.semibold)
                     if q.total > 0 { Text("/ " + formatQuotaGB(q.total)).foregroundStyle(.secondary) }
-                }.font(.caption.monospacedDigit())
-                if q.total > 0 {
-                    ProgressView(value: q.remainingFraction)
-                        .tint(q.remainingFraction < 0.15 ? TiziPalette.mutedRose : (farm ? TiziPalette.sage : TiziPalette.slateBlue))
                 }
+                .font(.caption2.monospacedDigit())
+                .lineLimit(1)
             } else {
-                Text("暂无额度数据").font(.caption).foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Text("暂无额度数据").font(.caption2).foregroundStyle(.secondary)
             }
         }
-        .padding(8)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .lightModernCard(cornerRadius: 10)
+        .lightModernCard(cornerRadius: 8)
         .help([quota?.planName, quota?.expireText.map { "到期 " + $0 }].compactMap { $0 }.joined(separator: " · "))
     }
 
@@ -1265,16 +1266,16 @@ struct DashboardView: View {
                             Text("特权助手与内核").font(.caption.weight(.semibold))
                             Spacer()
                             Text(controller.helper
-                                 ? (controller.helperOutdated ? "v\(controller.helperVersion ?? "1") · 可升级 v6" : "v\(controller.helperVersion ?? "6") 正常")
+                                 ? (controller.helperOutdated ? "v\(controller.helperVersion ?? "1") · 可升级 v7" : "v\(controller.helperVersion ?? "7") 正常")
                                  : "未安装")
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(controller.helperOutdated ? TiziPalette.warmOchre : (controller.helper ? TiziPalette.sage : .secondary))
                         }
-                        Text("v6 核对 TUN 配置版本，保护双栈入口并支持条件回滚。")
+                        Text("v7 核对 TUN 配置版本，按需卸载/恢复虚拟 IPv6 入口并支持条件回滚。")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                         HStack(spacing: 8) {
-                            Button(controller.helper ? (controller.helperOutdated ? "升级至特权助手 v6…" : "重装特权助手…") : "安装特权助手…（免密）") {
+                            Button(controller.helper ? (controller.helperOutdated ? "升级至特权助手 v7…" : "重装特权助手…") : "安装特权助手…（免密）") {
                                 controller.installOrUpgradeHelper()
                             }
                             .buttonStyle(.borderedProminent)

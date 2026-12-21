@@ -112,8 +112,7 @@ module NetworkHealth
     api('rules',socket_path:ep).fetch('rules').map { |r| r.values_at('type','payload','proxy') }
   end
 
-  # Only reject an unclassified literal on the dedicated v6 listener. Known
-  # domains may still resolve to IPv4 or be routed to a proxy by the user.
+  # Legacy rule row kept only for smooth upgrade verification before the first v7 reload.
   FAST_RULE = 'AND,((IN-NAME,tizi-ipv6),(NETWORK,tcp),(DOMAIN-REGEX,^$),(IP-CIDR6,2000::/3,no-resolve)),REJECT'
   FAST_ROW = ['AND','((InName,tizi-ipv6) && (Network,tcp) && (DomainRegex,^$) && (IPCIDR,2000::/3))','REJECT'].freeze
 
@@ -125,7 +124,7 @@ module NetworkHealth
   def expected_tun_rows(rows, settings = @saved)
     prefix = %w[mihomo-user ApexCore bindrive-tsnet].map { |n| ['ProcessName', n, 'DIRECT'] }
     result = prefix + rows.reject { |rule| prefix.include?(rule) }
-    result.insert(-2, FAST_ROW) if settings['fast_ipv6']
+    result.insert(-2, FAST_ROW) if settings['fast_ipv6'] == true
     result
   end
 
@@ -220,11 +219,12 @@ module NetworkHealth
     if tun && helper_version == Engine::HELPER_TARGET_VERSION
       state = tun_state
       info['aaaa'] = state['aaaa']
+      info['ipv6_entry'] = state.fetch('ipv6_entry', true)
       info['fast_ipv6'] = @saved['fast_ipv6'] == true
       if info['consistency'] == '双端一致' && disk.dig('dns','enable')
-        target = info['kind'] == '仅 IPv4' && fallback_eligible?(@saved, disk['rules'].last)
+        want_v6_entry = !(info['kind'] == '仅 IPv4' && fallback_eligible?(@saved, disk['rules'].last))
         dns_change = info['policy'] == 'auto' && !info['recommended_aaaa'].nil? && info['recommended_aaaa'] != state['aaaa']
-        info['needs_update'] = dns_change || target != info['fast_ipv6']
+        info['needs_update'] = dns_change || want_v6_entry != info['ipv6_entry'] || info['fast_ipv6']
       end
       info['generation'] = state['generation']
       info['owned'] = state['owned']
@@ -243,7 +243,7 @@ module NetworkHealth
     policy = input.fetch('policy')
     raise '未知 DNS 策略' unless %w[dual ipv4 auto].include?(policy)
     raise '请在 TUN 规则模式中设置' unless tun_active? && api('configs')['mode']=='rule' && !local_system_proxy?
-    raise '请先升级助手 v6' unless helper_version == Engine::HELPER_TARGET_VERSION
+    raise '请先升级助手 v7' unless helper_version == Engine::HELPER_TARGET_VERSION
     raise '请先核对双端配置' unless consistency(true) == '双端一致' && !File.exist?(pending_path)
     state = tun_state
     raise 'TUN 版本已变化' if @saved['generation'] && state['generation'] != @saved['generation']
@@ -252,7 +252,8 @@ module NetworkHealth
     raise '当前内核 DNS 未启用' unless disk.dig('dns','enable')
     s = @saved.merge('dns_policy'=>policy, 'tun'=>true)
     enabled = policy != 'ipv4'
-    fast = false
+    want_v6_entry = true
+    current_v6_entry = state.fetch('ipv6_entry', true)
     eligible = fallback_eligible?(s, disk['rules'].last)
     if policy == 'auto' || eligible
       first = network_sample
@@ -262,16 +263,17 @@ module NetworkHealth
       sleep 1.0
       second = network_sample
       raise '网络未稳定，保留原配置' unless first.values_at('key','kind') == second.values_at('key','kind')
-      fast = eligible && second['kind'] == '仅 IPv4'
+      want_v6_entry = !(eligible && second['kind'] == '仅 IPv4')
       if policy == 'auto'
         enabled = desired_aaaa(second['kind'])
-        # On an uncertain network, retire a previous rejection without changing DNS.
-        enabled = state['aaaa'] if enabled.nil? && @saved['fast_ipv6']
+        # On an uncertain network, restore IPv6 capture without changing DNS.
+        enabled = state['aaaa'] if enabled.nil? && (!current_v6_entry || @saved['fast_ipv6'])
         raise '网络未稳定，保留原配置' if enabled.nil?
       end
     end
-    s.merge!('dns_aaaa'=>enabled, 'fast_ipv6'=>fast)
-    if state['aaaa'] == enabled && fast == !!@saved['fast_ipv6']
+    enabled = false unless want_v6_entry
+    s.merge!('dns_aaaa'=>enabled, 'ipv6_entry'=>want_v6_entry, 'fast_ipv6'=>false)
+    if state['aaaa'] == enabled && current_v6_entry == want_v6_entry && !@saved['fast_ipv6']
       save(s)
     else
       raise '策略已变化，请重新检测' unless api('configs')['mode']=='rule' && tun_active? && !local_system_proxy?
