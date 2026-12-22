@@ -150,92 +150,39 @@ Dir.mktmpdir('tizi-audit-', '/tmp') do |state|
     engine.reject_tun_selection = false
     check(eps.all? { |ep| engine.selections(ep)[Engine::POLICY] == 'B' && engine.api('configs',socket_path:ep)['mode']=='rule' }, 'partial mode and selector writes rolled back')
 
-    v4 = {'key'=>'one','kind'=>'仅 IPv4'}
-    dual = {'key'=>'two','kind'=>'双栈'}
-    engine.samples = [v4,dual]
-    expect_error('网络未稳定') { engine.run('dns-policy', {'policy'=>'auto','key'=>'one'}) }
-    check(engine.tun_state['aaaa']==true, 'network changes mid-probe preserve DNS')
-    engine.samples = [v4,v4]
-    engine.run('dns-policy', {'policy'=>'auto','key'=>'one'})
-    check(engine.tun_state['aaaa']==false && engine.tun_state['ipv6_entry']==false && engine.consistency(true)=='双端一致','v4-only disables IPv6 entry and AAAA without touching whitelist or selectors')
-    v6_off = -> { engine.tun_state['ipv6_entry'] == false }
-    check(!engine.rule_rows(eps.last).include?(NetworkHealth::FAST_ROW) && !engine.rule_rows(eps.first).include?(NetworkHealth::FAST_ROW), 'no legacy REJECT fast rule needed when IPv6 entry is detached')
+    # Default TUN config is IPv4-only; switching between ipv4 and dual is explicit and manual.
+    check(engine.tun_state['aaaa'] == false && engine.tun_state['ipv6_entry'] == false && engine.consistency(true) == '双端一致', 'default TUN starts IPv4-only without touching whitelist or selectors')
+    check(!engine.rule_rows(eps.last).include?(NetworkHealth::FAST_ROW) && !engine.rule_rows(eps.first).include?(NetworkHealth::FAST_ROW), 'no legacy REJECT fast rule injected')
     check(engine.rule_rows(eps.last)[-2] == ['Domain','example.test',Engine::POLICY], 'explicit proxy retains priority')
-    %w[custom inherit].each do |policy|
-      other = engine.dedicated_config(config, prefs.merge('ipv6_entry'=>false,'dns_policy'=>'ipv4','rule_policy'=>policy))
-      check(other['ipv6'] == true && !other['rules'].include?(NetworkHealth::FAST_RULE), "keeps IPv6 entry in #{policy}")
-    end
+
     revision = engine.tun_state['generation']
-    engine.samples = [dual,dual]
-    engine.run('dns-policy', {'policy'=>'auto','key'=>'two'})
-    check(engine.tun_state['aaaa']==true && engine.tun_state['ipv6_entry']==true && engine.tun_state['generation']!=revision,'dual stack restores IPv6 entry and AAAA and revision advances')
-    check(!v6_off.call, 'dual stack reattaches IPv6 entry')
+    engine.run('dns-policy', {'policy'=>'dual'})
+    check(engine.tun_state['aaaa'] == true && engine.tun_state['ipv6_entry'] == true && engine.tun_state['generation'] != revision && engine.consistency(true) == '双端一致', 'manual dual attaches IPv6 entry and enables AAAA')
     expect_error('后续变更') { engine.restore_tun(revision,'legacy',{},[],'rule') }
-    check(engine.tun_state['aaaa']==true && engine.tun_state['ipv6_entry']==true,'stale undo refused')
-    engine.samples = [dual]
-    expect_error('网络已变化') { engine.run('dns-policy', {'policy'=>'auto','key'=>'one'}) }
-    check(engine.classify_network({4=>true,6=>true},{'tcp4'=>'已往返','udp4'=>'已往返','tcp6'=>'超时'})=='待确认','IPv6 timeout does not imply IPv4-only')
-    check(engine.classify_network({4=>nil,6=>true},{'tcp6'=>'已往返'})=='IPv6 可达','IPv6-only networks keep AAAA')
-    check(engine.classify_network({4=>true,6=>nil},{'tcp4'=>'已往返','udp4'=>'超时'})=='待确认','unknown UDP does not trigger adaptation')
-    failures = {'tcp4'=>'已往返','udp4'=>'已往返','tcp6'=>'物理接口无路由','udp6'=>'物理接口无路由',
-                'ipv6_checks'=>['物理接口无路由','超时','不可达','超时']}
-    links = {4=>true,6=>true}
-    kind = engine.classify_network(links, failures)
-    check(kind=='IPv6 探测失败' && engine.desired_aaaa(kind)==false, 'assigned IPv6 with all four checks failing can prefer IPv4')
-    partial = failures.merge('ipv6_checks'=>%w[不可达 超时 已往返 超时], 'udp6'=>'已往返')
-    check(engine.desired_aaaa(engine.classify_network(links,partial)).nil?, 'one UDP success vetoes suppression')
-    check(engine.classify_network(links,failures.merge('udp4'=>'超时'))=='待确认','failed IPv4 checks veto suppression')
-    check(engine.classify_network(links,failures.merge('ipv6_checks'=>%w[不可达 超时 探测异常 超时]))=='待确认','probe exceptions do not count as route failures')
-    outage = {'key'=>'two','kind'=>kind}
-    engine.samples = [outage,dual]
-    expect_error('网络未稳定') { engine.run('dns-policy', {'policy'=>'auto','key'=>'two'}) }
-    check(engine.tun_state['aaaa'], 'one bad round cannot change DNS')
-    engine.samples = [outage,outage]
-    engine.run('dns-policy', {'policy'=>'auto','key'=>'two'})
-    check(!engine.tun_state['aaaa'] && !v6_off.call, 'failed probes with assigned IPv6 suppress AAAA but keep IPv6 entry')
-    engine.samples = [v4,v4]
-    engine.run('dns-policy', {'policy'=>'auto','key'=>'one','background'=>true})
-    check(v6_off.call, 'automatic update detaches IPv6 entry on IPv4-only network')
-    uncertain = {'key'=>'two','kind'=>'待确认'}
-    engine.samples = [uncertain,uncertain]
-    engine.run('dns-policy', {'policy'=>'auto','key'=>'two','background'=>true})
-    check(!v6_off.call && !engine.tun_state['aaaa'], 'uncertain network reattaches IPv6 entry while keeping DNS')
-    engine.samples = [dual,dual]
-    engine.run('dns-policy', {'policy'=>'auto','key'=>'two','background'=>true})
-    check(engine.tun_state['aaaa'] && !v6_off.call, 'automatic recovery on restored IPv6')
-    engine.samples = [v4,v4]
+    check(engine.tun_state['aaaa'] == true && engine.tun_state['ipv6_entry'] == true, 'stale undo refused')
+
     engine.lost_ack = true
     expect_error('lost ack') { engine.run('dns-policy', {'policy'=>'ipv4'}) }
     engine.lost_ack = false
-    check(engine.tun_state['aaaa'] && !v6_off.call && JSON.parse(File.read(File.join(state,'settings.json')))['dns_policy']=='auto','manual DNS failure restores old policy')
-    check(!v6_off.call && engine.consistency(true)=='双端一致','lost acknowledgement rolled back IPv6 entry state')
-    engine.samples = [dual,dual]
+    check(engine.tun_state['aaaa'] == true && engine.tun_state['ipv6_entry'] == true && JSON.parse(File.read(File.join(state,'settings.json')))['dns_policy'] == 'dual', 'failed IPv6 toggle restores previous policy')
+    check(engine.consistency(true) == '双端一致', 'lost acknowledgement rolled back IPv6 entry state')
+
     engine.run('dns-policy', {'policy'=>'ipv4'})
-    check(!v6_off.call && !engine.tun_state['aaaa'], 'manual DNS on dual stack keeps IPv6 entry')
-    engine.samples = [v4,dual]
-    expect_error('网络未稳定') { engine.run('dns-policy', {'policy'=>'ipv4','key'=>'one','background'=>true}) }
-    check(!v6_off.call, 'network transition cannot detach IPv6 entry')
-    engine.samples = [v4,v4]
-    engine.run('dns-policy', {'policy'=>'ipv4','key'=>'one','background'=>true})
-    check(v6_off.call && engine.consistency(true)=='双端一致', 'manual policy detaches IPv6 entry even if AAAA already suppressed')
+    check(engine.tun_state['aaaa'] == false && engine.tun_state['ipv6_entry'] == false && engine.consistency(true) == '双端一致', 'manual ipv4 detaches IPv6 entry and disables AAAA')
     saved = JSON.parse(File.read(File.join(state,'settings.json')))
-    after_restart = IsolatedEngine.new.dedicated_config(engine.runtime_file, saved.merge('ipv6_entry'=>true))
-    check(saved['dns_policy']=='ipv4' && saved['ipv6_entry']==false && !engine.tun_state['aaaa'] && after_restart['ipv6'] && !after_restart.dig('dns','ipv6'), 'manual preference persists and fresh TUN starts dual-entry until re-verified')
-    engine.samples = [v4,v4]
+    after_restart = IsolatedEngine.new.dedicated_config(engine.runtime_file, saved)
+    check(saved['dns_policy'] == 'ipv4' && saved['ipv6_entry'] == false && after_restart['ipv6'] == false && after_restart.dig('dns','ipv6') == false, 'manual IPv4-only preference persists across restarts')
+
     manual_rev = engine.tun_state['generation']
     engine.run('dns-policy', {'policy'=>'ipv4'})
-    check(engine.tun_state['generation']==manual_rev,'same preference skips reload')
-    expect_error('自动策略已取消') { engine.run('dns-policy', {'policy'=>'auto','background'=>true}) }
-    check(engine.tun_state['generation']==manual_rev,'old background event cannot override manual preference')
-    engine.samples = [dual,dual]
-    engine.run('dns-policy', {'policy'=>'ipv4','key'=>'two','background'=>true})
-    check(!v6_off.call && !engine.tun_state['aaaa'], 'native IPv6 recovery reattaches IPv6 entry while keeping manual DNS preference')
-    engine.samples = [v4,v4]
-    engine.run('dns-policy', {'policy'=>'ipv4'})
-    check(v6_off.call, 're-detaches IPv6 entry on IPv4-only')
+    check(engine.tun_state['generation'] == manual_rev, 'same preference skips reload')
+    engine.run('dns-policy', {'policy'=>'auto'})
+    check(engine.tun_state['generation'] == manual_rev && engine.tun_state['ipv6_entry'] == false, 'legacy auto policy normalizes to ipv4 without reloading')
+
     engine.run('dns-policy', {'policy'=>'dual'})
-    check(!v6_off.call, 'manual dual reattaches IPv6 entry immediately')
-    check(engine.tun_state['aaaa'] && engine.consistency(true)=='双端一致','manual return to dual stack')
+    check(engine.tun_state['aaaa'] == true && engine.tun_state['ipv6_entry'] == true && engine.consistency(true) == '双端一致', 'manual return to dual stack')
+    engine.run('dns-policy', {'policy'=>'ipv4'})
+    check(engine.tun_state['aaaa'] == false && engine.tun_state['ipv6_entry'] == false && engine.consistency(true) == '双端一致', 'manual return to IPv4-only')
     cross = IsolatedEngine.new
     def cross.set_capture_proxy(enabled); @released = !enabled; end
     File.write(File.join(state,'system-proxy-requested'),'true')
@@ -283,10 +230,13 @@ Dir.mktmpdir('tizi-audit-', '/tmp') do |state|
       'dns' => {'ipv6' => false},
       'rules' => ['MATCH,DIRECT']
     }
-    tun_out = engine.dedicated_config(reality_cfg)
+    tun_out = engine.dedicated_config(reality_cfg, {'dns_policy' => 'dual', 'ipv6_entry' => true, 'dns_aaaa' => true})
     check(tun_out['ipv6'] && tun_out.dig('dns', 'ipv6') && tun_out.dig('tun', 'inet6-address') == [] &&
           reality_cfg.dig('dns', 'ipv6') == false && tun_out['rules'].last == 'MATCH,DIRECT',
-          'IPv6 uses the dedicated listener and preserves whitelist fallback and local DNS settings')
+          'explicit dual mode uses the dedicated listener and preserves whitelist fallback and local DNS settings')
+    tun_v4 = engine.dedicated_config(reality_cfg, {'dns_policy' => 'ipv4'})
+    check(tun_v4['ipv6'] == false && tun_v4.dig('dns', 'ipv6') == false && tun_v4.dig('tun', 'inet6-address') == [],
+          'default IPv4-only mode keeps utun478 and omits IPv6 listener')
     check(tun_out.dig('sniffer', 'override-destination') == false &&
           tun_out.dig('sniffer', 'sniff', 'TLS', 'override-destination') == false &&
           Array(tun_out.dig('sniffer', 'skip-domain')).include?('www.apple.com'),

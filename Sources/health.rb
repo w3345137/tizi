@@ -187,9 +187,15 @@ module NetworkHealth
   end
 
   def health
-    info = network_sample
     tun = !!tun_active?
-    info['consistency'] = consistency(tun)
+    info = {
+      'sampled' => Time.now.to_i,
+      'consistency' => consistency(tun),
+      'policy' => @saved['dns_policy'] == 'dual' ? 'dual' : 'ipv4',
+      'intent' => @saved['capture_intent'] || (@saved['tun'] ? 'tun' : nil),
+      'pending' => File.exist?(pending_path),
+      'tun' => tun
+    }
     if info['consistency'] == '双端一致' || info['consistency'] == '仅本地'
       begin
         disk = runtime_file
@@ -202,30 +208,14 @@ module NetworkHealth
         info['consistency'] = '配置生成异常'
       end
     end
-    info['policy'] = @saved.fetch('dns_policy','dual')
-    info['intent'] = @saved['capture_intent'] || (@saved['tun'] ? 'tun' : nil)
-    info['pending'] = File.exist?(pending_path)
-    info['tun'] = tun
     route4, _, ok4 = Open3.capture3('/sbin/route','-n','get','-inet','192.0.2.1')
     info['v4_entry'] = tun && ok4 && route4[/interface:\s*(\S+)/,1] == Engine::DEVICE
-    if tun
-      seen = api('connections',socket_path:tun_endpoint).fetch('connections', [])
-      info['responses'] = ['DEFAULT-TUN','tizi-ipv6'].map do |name|
-        seen.count { |item| item.dig('metadata','inboundName') == name && item['download'].to_i > 0 }
-      end
-    end
-    route, _, ok = Open3.capture3('/sbin/route','-n','get','-inet6','2001:db8::1')
-    info['v6_entry'] = tun && ok && route[/interface:\s*(\S+)/,1] == 'utun479'
+    route6, _, ok6 = Open3.capture3('/sbin/route','-n','get','-inet6','2001:db8::1')
+    info['v6_entry'] = tun && ok6 && route6[/interface:\s*(\S+)/,1] == 'utun479'
     if tun && helper_version == Engine::HELPER_TARGET_VERSION
       state = tun_state
       info['aaaa'] = state['aaaa']
-      info['ipv6_entry'] = state.fetch('ipv6_entry', true)
-      info['fast_ipv6'] = @saved['fast_ipv6'] == true
-      if info['consistency'] == '双端一致' && disk.dig('dns','enable')
-        want_v6_entry = !(info['kind'] == '仅 IPv4' && fallback_eligible?(@saved, disk['rules'].last))
-        dns_change = info['policy'] == 'auto' && !info['recommended_aaaa'].nil? && info['recommended_aaaa'] != state['aaaa']
-        info['needs_update'] = dns_change || want_v6_entry != info['ipv6_entry'] || info['fast_ipv6']
-      end
+      info['ipv6_entry'] = state.fetch('ipv6_entry', false)
       info['generation'] = state['generation']
       info['owned'] = state['owned']
       info['geo'] = state.fetch('geo',{}).size == 3 && state['geo'].all? do |file, digest|
@@ -240,43 +230,22 @@ module NetworkHealth
   end
 
   def dns_policy(input)
-    policy = input.fetch('policy')
-    raise '未知 DNS 策略' unless %w[dual ipv4 auto].include?(policy)
-    raise '请在 TUN 规则模式中设置' unless tun_active? && api('configs')['mode']=='rule' && !local_system_proxy?
+    raw = input.fetch('policy')
+    raise '未知 IPv6 策略' unless %w[dual ipv4 auto].include?(raw)
+    policy = raw == 'dual' ? 'dual' : 'ipv4'
+    raise '请在 TUN 模式下设置' unless tun_active? && !local_system_proxy?
     raise '请先升级助手 v7' unless helper_version == Engine::HELPER_TARGET_VERSION
     raise '请先核对双端配置' unless consistency(true) == '双端一致' && !File.exist?(pending_path)
     state = tun_state
     raise 'TUN 版本已变化' if @saved['generation'] && state['generation'] != @saved['generation']
-    raise '自动策略已取消' if input['background'] && @saved['dns_policy'] != policy
     disk = runtime_file
     raise '当前内核 DNS 未启用' unless disk.dig('dns','enable')
-    s = @saved.merge('dns_policy'=>policy, 'tun'=>true)
-    enabled = policy != 'ipv4'
-    want_v6_entry = true
-    current_v6_entry = state.fetch('ipv6_entry', true)
-    eligible = fallback_eligible?(s, disk['rules'].last)
-    if policy == 'auto' || eligible
-      first = network_sample
-      if (policy == 'auto' || input['background']) && first['key'] != input['key']
-        raise '网络已变化，等待下次检测'
-      end
-      sleep 1.0
-      second = network_sample
-      raise '网络未稳定，保留原配置' unless first.values_at('key','kind') == second.values_at('key','kind')
-      want_v6_entry = !(eligible && second['kind'] == '仅 IPv4')
-      if policy == 'auto'
-        enabled = desired_aaaa(second['kind'])
-        # On an uncertain network, restore IPv6 capture without changing DNS.
-        enabled = state['aaaa'] if enabled.nil? && (!current_v6_entry || @saved['fast_ipv6'])
-        raise '网络未稳定，保留原配置' if enabled.nil?
-      end
-    end
-    enabled = false unless want_v6_entry
-    s.merge!('dns_aaaa'=>enabled, 'ipv6_entry'=>want_v6_entry, 'fast_ipv6'=>false)
-    if state['aaaa'] == enabled && current_v6_entry == want_v6_entry && !@saved['fast_ipv6']
+    want_v6 = (policy == 'dual')
+    current_v6 = state.fetch('ipv6_entry', true)
+    s = @saved.merge('dns_policy' => policy, 'dns_aaaa' => want_v6, 'ipv6_entry' => want_v6, 'fast_ipv6' => false, 'tun' => true)
+    if state['aaaa'] == want_v6 && current_v6 == want_v6 && !@saved['fast_ipv6']
       save(s)
     else
-      raise '策略已变化，请重新检测' unless api('configs')['mode']=='rule' && tun_active? && !local_system_proxy?
       commit_config(s, disk, dns_only: true)
     end
     status

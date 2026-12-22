@@ -1050,7 +1050,9 @@ class Engine
     local = config.merge('tun' => config.fetch('tun').merge('enable' => false))
     tun = online && settings['tun']
     settings['fast_ipv6'] = false
-    settings['ipv6_entry'] = true unless tun && fallback_eligible?(settings, local.fetch('rules').last)
+    want_v6 = settings.key?('ipv6_entry') ? settings['ipv6_entry'] == true : settings['dns_policy'] == 'dual'
+    settings['ipv6_entry'] = want_v6
+    settings['dns_aaaa'] = want_v6 unless settings.key?('dns_aaaa')
     raise '请先升级特权助手，以便在当前 TUN 上热更新配置。' if tun && helper_version != HELPER_TARGET_VERSION
     sockets = online ? [@socket] : []
     sockets << tun_endpoint if tun
@@ -1292,11 +1294,10 @@ class Engine
       raise '新版特权助手未就绪。' unless helper_version == HELPER_TARGET_VERSION
     end
     token = SecureRandom.uuid
-    # Only an explicit manual preference survives a fresh capture. Auto probes again.
-    initial_aaaa = @saved['dns_policy'] != 'ipv4'
-    helper_command('tun.start', {'config' => dedicated_config(config, @saved.merge('dns_aaaa'=>initial_aaaa, 'ipv6_entry'=>true, 'fast_ipv6'=>false)), 'generation'=>token}, 120)
+    want_v6 = @saved['dns_policy'] == 'dual'
+    helper_command('tun.start', {'config' => dedicated_config(config, @saved.merge('dns_policy' => want_v6 ? 'dual' : 'ipv4', 'dns_aaaa' => want_v6, 'ipv6_entry' => want_v6, 'fast_ipv6' => false)), 'generation'=>token}, 120)
     raise 'TUN 启动版本不符' unless tun_state['generation'] == token
-    @saved.merge!('generation'=>token,'dns_aaaa'=>initial_aaaa, 'ipv6_entry'=>true, 'fast_ipv6'=>false)
+    @saved.merge!('generation'=>token, 'dns_policy' => want_v6 ? 'dual' : 'ipv4', 'dns_aaaa' => want_v6, 'ipv6_entry' => want_v6, 'fast_ipv6' => false)
   end
 
   def dedicated_config(config, settings = @saved)
@@ -1306,11 +1307,10 @@ class Engine
     %w[100.64.0.0/10].each { |cidr| excludes << cidr unless excludes.include?(cidr) }
     tun_cfg['route-exclude-address'] = excludes
     # Keep the primary gVisor instance IPv4-only so existing TCP flows survive reloads.
-    # The helper attaches or removes the dedicated IPv6 TUN listener (utun479) based on ipv6.
-    ipv6_entry = settings.fetch('ipv6_entry', true) != false
-    ipv6_entry = true unless fallback_eligible?(settings, Array(config['rules']).last)
+    # Default is IPv4-only; only attach the dedicated IPv6 TUN listener (utun479) when explicitly enabled.
+    ipv6_entry = settings.key?('ipv6_entry') ? settings['ipv6_entry'] == true : settings['dns_policy'] == 'dual'
     dedicated['ipv6'] = ipv6_entry
-    dedicated['dns']['ipv6'] = ipv6_entry && settings.fetch('dns_aaaa', true) if dedicated['dns'].is_a?(Hash)
+    dedicated['dns']['ipv6'] = ipv6_entry && settings.fetch('dns_aaaa', ipv6_entry) if dedicated['dns'].is_a?(Hash)
     tun_cfg['inet6-address'] = []
     dedicated['tun'] = tun_cfg
     # Prevent TUN TLS sniffer from rewriting REALITY/VLESS proxy handshakes (e.g. servername=www.apple.com)

@@ -49,7 +49,7 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>CFBundleName</key><string>梯子</string>
 <key>CFBundleDisplayName</key><string>梯子</string>
 <key>CFBundleVersion</key><string>7</string>
-<key>CFBundleShortVersionString</key><string>2.3.0</string>
+<key>CFBundleShortVersionString</key><string>2.3.1</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleExecutable</key><string>Tizi</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>

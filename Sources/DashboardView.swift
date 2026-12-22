@@ -284,9 +284,30 @@ struct DashboardView: View {
                 .lightModernCard(cornerRadius: 9)
             }
 
-            // 3) 农夫山泉剩余额度条 + 网络健康条
+            // 3) 农夫山泉剩余额度条（仅异常时显示配置待核对横幅）
             quotaStripCard
-            NetworkCard(controller: controller)
+            if controller.hasConfigMismatch {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(TiziPalette.warmOchre)
+                    Text("配置与运行状态待核对")
+                        .font(.caption2)
+                        .lineLimit(1)
+                    Spacer()
+                    Button("去核对") {
+                        controller.showingSubscriptions = false
+                        controller.showingSystemSettings = true
+                        controller.scheduleHealth()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(TiziPalette.warmOchre)
+                    .controlSize(.mini)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .lightModernCard(cornerRadius: 8, tint: TiziPalette.warmOchre)
+            }
 
             // 4) 条件提示条（助手可升级 / AI 实测进度）
             if controller.helperOutdated {
@@ -1302,6 +1323,8 @@ struct DashboardView: View {
                     }
                     .padding(10)
                     .lightModernCard(cornerRadius: 11)
+
+                    NetworkCard(controller: controller)
 
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {

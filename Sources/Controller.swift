@@ -80,10 +80,8 @@ final class Controller: NSObject, ObservableObject, NSPopoverDelegate {
     @Published var checkingHealth = false
     @Published var diagnosisSeconds = 0
     @Published var recentWeChat: [ConnectionItem] = []
-    private var adaptiveTimer: Timer?
     private var nextCheck: DispatchWorkItem?
     private var checkID = UUID()
-    private var wakeObserver: NSObjectProtocol?
     private var diagnosisEnd: Date?
     private var samplePending = false
     private var connectionTimer: Timer?
@@ -104,16 +102,6 @@ final class Controller: NSObject, ObservableObject, NSPopoverDelegate {
         refreshLaunchAtLoginState()
         refreshSystemProxyFlag()
         installDynamicStoreObserver()
-        adaptiveTimer = Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, self.liveTun, self.liveMode == "rule", !self.checkingHealth,
-                      !self.busy, self.health["policy"] as? String != "dual" else { return }
-                self.scheduleHealth()
-            }
-        }
-        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.scheduleHealth(delay: 3) }
-        }
         updateStatusItemAppearance()
 
         executeEngine(CommandLine.arguments.contains("--attach-only") ? "status" : "start") { [weak self] result in
@@ -143,22 +131,31 @@ final class Controller: NSObject, ObservableObject, NSPopoverDelegate {
             let controller = Unmanaged<Controller>.fromOpaque(info).takeUnretainedValue()
             DispatchQueue.main.async {
                 controller.refreshSystemProxyFlag()
-                controller.scheduleHealth(delay: 2)
             }
         }
         guard let store = SCDynamicStoreCreate(nil, "local.bin.tizi.watch" as CFString, callback, &context) else { return }
-        let keys = [
-            "State:/Network/Global/Proxies",
-            "State:/Network/Global/IPv4",
-            "State:/Network/Global/IPv6",
-        ] as CFArray
-        let patterns = ["State:/Network/Interface/en[0-9]+/IPv[46]", "State:/Network/Interface/en[0-9]+/Link"] as CFArray
-        SCDynamicStoreSetNotificationKeys(store, keys, patterns)
+        let keys = ["State:/Network/Global/Proxies"] as CFArray
+        SCDynamicStoreSetNotificationKeys(store, keys, nil)
         if let source = SCDynamicStoreCreateRunLoopSource(nil, store, 0) {
             CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
             self.proxyStore = store
             self.proxyRunLoopSource = source
         }
+    }
+
+    var hasConfigMismatch: Bool {
+        guard !health.isEmpty else { return false }
+        let pending = health["pending"] as? Bool == true
+        let consistency = health["consistency"] as? String ?? ""
+        let expectedV6 = (health["ipv6_entry"] as? Bool) ?? false
+        let v4OK = health["v4_entry"] as? Bool == true
+        let v6Match = (health["v6_entry"] as? Bool) == expectedV6
+        let intent = health["intent"] as? String
+        return pending
+            || (!consistency.isEmpty && !["仅本地", "双端一致"].contains(consistency))
+            || (liveTun && (!v4OK || !v6Match))
+            || (intent == "tun" && !liveTun)
+            || (intent == "system" && !usingTizi)
     }
 
     func scheduleHealth(delay: TimeInterval = 0.2) {
@@ -174,28 +171,16 @@ final class Controller: NSObject, ObservableObject, NSPopoverDelegate {
                 self.checkingHealth = false
                 self.health = snapshot
                 if let observed = snapshot["tun"] as? Bool, observed != self.liveTun { self.refreshFullStatus() }
-                guard !self.busy, self.liveTun, !self.usingTizi, self.liveMode == "rule",
-                      self.helperVersion == "7", let policy = snapshot["policy"] as? String, ["auto", "ipv4"].contains(policy),
-                      snapshot["pending"] as? Bool == false, snapshot["consistency"] as? String == "双端一致",
-                      snapshot["v4_entry"] as? Bool == true,
-                      (snapshot["v6_entry"] as? Bool) == ((snapshot["ipv6_entry"] as? Bool) ?? true),
-                      snapshot["needs_update"] as? Bool == true else { return }
-                self.setDNSPolicy(policy, background: true)
             }
         }
         nextCheck = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    func setDNSPolicy(_ policy: String, background: Bool = false) {
-        runEngineMutation("dns-policy", ["key": health["key"] as? String ?? "", "policy":policy, "background":background],
-                          successToast: "DNS 策略已核对") { [weak self] in
-            // Refresh without triggering a second write in this cycle.
-            guard let self else { return }
-            let id = self.checkID
-            self.executeEngine("health") { [weak self] result in
-                if self?.checkID == id { self?.health = result }
-            }
+    func setDNSPolicy(_ policy: String) {
+        let label = policy == "dual" ? "已切换为双栈接管（IPv4 + IPv6）" : "已切换为仅 IPv4 入口"
+        runEngineMutation("dns-policy", ["policy": policy], successToast: label) { [weak self] in
+            self?.scheduleHealth()
         }
     }
 
